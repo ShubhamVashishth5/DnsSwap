@@ -400,3 +400,18 @@ async fn resolve(
     }
     Ok(Json(body))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::INDEX_HTML;
+
+    #[test]
+    fn page_is_self_contained_and_never_uses_inner_html() {
+        let code = INDEX_HTML.replace("never innerHTML", "");
+        assert!(!code.contains("innerHTML"));
+        assert!(!code.contains("outerHTML"));
+        assert!(!code.contains("insertAdjacentHTML"));
+        assert!(!code.contains("http://") && !code.contains("https://"));
+        assert!(!code.contains("<script src") && !code.contains("<link rel=\"stylesheet\""));
+    }
+}

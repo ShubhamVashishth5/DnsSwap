@@ -1,3 +1,402 @@
 <!DOCTYPE html>
-<html lang="en"><head><meta charset="utf-8"><title>PocketDNS</title></head>
-<body><h1>PocketDNS</h1></body></html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PocketDNS</title>
+<link rel="icon" href="data:,">
+<style>
+  :root {
+    --bg: #f6f7f9; --card: #fff; --fg: #1d2330; --muted: #667085; --line: #e3e6eb;
+    --accent: #2f6fde; --accent-fg: #fff; --err: #c62828; --ok: #2e7d32;
+    --badge4: #e3edfc; --badge6: #efe5fb; --input: #fff;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #14161b; --card: #1c1f26; --fg: #e6e8ee; --muted: #9aa3b2; --line: #2c313b;
+      --accent: #5b8ef0; --accent-fg: #0d1117; --err: #ef6b6b; --ok: #6fcf75;
+      --badge4: #1f3150; --badge6: #33254d; --input: #15181e;
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--fg);
+    font: 14px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  }
+  header {
+    display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 20px;
+    padding: 14px 24px; background: var(--card); border-bottom: 1px solid var(--line);
+  }
+  header h1 { margin: 0; font-size: 20px; }
+  .muted { color: var(--muted); }
+  .counters { display: flex; gap: 16px; margin-left: auto; }
+  .counters b { font-variant-numeric: tabular-nums; }
+  main { max-width: 1100px; margin: 0 auto; padding: 16px 24px 32px; }
+  section {
+    background: var(--card); border: 1px solid var(--line); border-radius: 8px;
+    padding: 16px; margin-bottom: 16px;
+  }
+  h2 { font-size: 16px; margin: 0 0 12px; }
+  .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: flex-start; }
+  .field { display: flex; flex-direction: column; gap: 2px; }
+  .grow { flex: 1 1 200px; }
+  input, select, button {
+    font: inherit; color: inherit; padding: 6px 9px; border-radius: 6px;
+    border: 1px solid var(--line); background: var(--input);
+  }
+  input:focus, select:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
+  input.bad { border-color: var(--err); }
+  button { cursor: pointer; background: var(--card); }
+  button.primary { background: var(--accent); color: var(--accent-fg); border-color: var(--accent); }
+  button.danger { color: var(--err); }
+  button:disabled { opacity: .5; cursor: default; }
+  .err { color: var(--err); font-size: 12px; min-height: 0; }
+  .ok { color: var(--ok); font-size: 12px; }
+  table { width: 100%; border-collapse: collapse; margin-top: 10px; }
+  th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { font-weight: 600; color: var(--muted); font-size: 12px; text-transform: uppercase; }
+  td.num { font-variant-numeric: tabular-nums; text-align: right; }
+  tr.off td:not(:first-child) { opacity: .5; }
+  .badge { font-size: 11px; padding: 1px 6px; border-radius: 4px; font-weight: 600; }
+  .b4 { background: var(--badge4); } .b6 { background: var(--badge6); }
+  .actions { white-space: nowrap; text-align: right; }
+  .actions button { padding: 3px 8px; }
+  .scroll { max-height: 420px; overflow: auto; }
+  .empty { color: var(--muted); padding: 12px 8px; }
+  #lookup-out { margin-top: 10px; }
+  #lookup-out ul { margin: 6px 0 0; padding-left: 18px; }
+  footer { color: var(--muted); text-align: center; font-size: 13px; padding: 0 24px 24px; }
+  code { font-family: ui-monospace, Consolas, monospace; font-size: 13px; }
+  .mono { font-family: ui-monospace, Consolas, monospace; }
+  label.inline { display: flex; gap: 6px; align-items: center; }
+  .up { width: 190px; }
+  #settings-msg { align-self: center; }
+</style>
+</head>
+<body>
+<header>
+  <h1>PocketDNS</h1>
+  <span class="muted" id="version"></span>
+  <span class="muted">DNS on <span id="dns-listen" class="mono"></span></span>
+  <span class="counters">
+    <span>Queries <b id="c-queries">0</b></span>
+    <span>Local <b id="c-local">0</b></span>
+    <span>Forwarded <b id="c-forwarded">0</b></span>
+    <span>Failed <b id="c-failed">0</b></span>
+  </span>
+</header>
+<main>
+  <section>
+    <h2>Records</h2>
+    <form id="add-form" class="row" autocomplete="off">
+      <div class="field grow"><input id="add-name" placeholder="Hostname or URL" aria-label="Hostname or URL"><span class="err" id="add-name-err"></span></div>
+      <div class="field grow"><input id="add-ip" placeholder="IP address" aria-label="IP address"><span class="err" id="add-ip-err"></span></div>
+      <div class="field grow"><input id="add-comment" placeholder="Comment" aria-label="Comment"><span class="err" id="add-comment-err"></span></div>
+      <button class="primary" type="submit">Add</button>
+    </form>
+    <div class="err" id="add-err"></div>
+    <div class="row" style="margin-top:8px">
+      <input id="filter" class="grow" placeholder="Filter records" aria-label="Filter records">
+    </div>
+    <table>
+      <thead><tr><th>On</th><th>Hostname</th><th>IP address</th><th></th><th>Comment</th><th></th></tr></thead>
+      <tbody id="records"></tbody>
+    </table>
+  </section>
+
+  <section>
+    <h2>Upstream DNS</h2>
+    <form id="settings-form" class="row" autocomplete="off">
+      <div class="field"><input id="up0" class="up" placeholder="1.1.1.1" aria-label="Upstream 1"><span class="err" id="up0-err"></span></div>
+      <div class="field"><input id="up1" class="up" placeholder="(optional)" aria-label="Upstream 2"><span class="err" id="up1-err"></span></div>
+      <div class="field"><input id="up2" class="up" placeholder="(optional)" aria-label="Upstream 3"><span class="err" id="up2-err"></span></div>
+      <div class="field"><label class="inline">TTL (s) <input id="ttl" type="number" min="0" style="width:90px"></label><span class="err" id="ttl-err"></span></div>
+      <div class="field"><label class="inline">Timeout (ms) <input id="timeout" type="number" min="100" style="width:100px"></label><span class="err" id="timeout-err"></span></div>
+      <button class="primary" type="submit">Save</button>
+      <span id="settings-msg"></span>
+    </form>
+    <div class="err" id="settings-err"></div>
+    <p class="muted" style="margin:8px 0 0">Tried in order. IP addresses only, optionally with a port (<code>9.9.9.9:53</code>, <code>[2606:4700:4700::1111]:53</code>).</p>
+  </section>
+
+  <section>
+    <h2>Test lookup</h2>
+    <form id="lookup-form" class="row" autocomplete="off">
+      <div class="field grow"><input id="lookup-name" placeholder="Hostname" aria-label="Hostname to look up"><span class="err" id="lookup-err"></span></div>
+      <select id="lookup-type" aria-label="Record type"><option>A</option><option>AAAA</option></select>
+      <button class="primary" type="submit">Resolve</button>
+    </form>
+    <div id="lookup-out"></div>
+  </section>
+
+  <section>
+    <div class="row" style="align-items:center">
+      <h2 style="margin:0">Recent queries</h2>
+      <label class="inline" style="margin-left:auto"><input type="checkbox" id="pause"> Pause</label>
+    </div>
+    <div class="scroll">
+      <table>
+        <thead><tr><th>Time</th><th>Client</th><th>Name</th><th>Type</th><th>Source</th><th>Result</th><th class="num">ms</th></tr></thead>
+        <tbody id="log"></tbody>
+      </table>
+    </div>
+  </section>
+</main>
+<footer>Windows caches answers for up to TTL seconds. Run <code>ipconfig /flushdns</code> to see changes at once.</footer>
+
+<script>
+"use strict";
+// All user data is rendered with textContent (via el/append), never innerHTML.
+const $ = (id) => document.getElementById(id);
+
+function el(tag, props, ...kids) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(props || {})) {
+    if (k === "text") e.textContent = v;
+    else if (k === "class") e.className = v;
+    else if (k.startsWith("on")) e.addEventListener(k.slice(2), v);
+    else if (k.includes("-")) e.setAttribute(k, v);
+    else e[k] = v;
+  }
+  e.append(...kids);
+  return e;
+}
+
+async function call(method, path, body) {
+  const opts = { method, headers: {} };
+  if (method !== "GET") opts.headers["X-PocketDNS"] = "1";
+  if (body !== undefined) {
+    opts.headers["Content-Type"] = "application/json";
+    opts.body = JSON.stringify(body);
+  }
+  const r = await fetch(path, opts);
+  let data = null;
+  if (r.status !== 204) {
+    const t = await r.text();
+    try { data = JSON.parse(t); } catch { data = { error: t || r.statusText }; }
+  }
+  if (!r.ok) {
+    const err = new Error((data && data.error) || r.statusText);
+    err.field = data && data.field;
+    throw err;
+  }
+  return data;
+}
+
+// Show an API error next to its field; `map` turns field names into ids.
+function showError(err, map, fallbackId) {
+  const id = err.field && map[err.field];
+  if (id && $(id)) {
+    $(id).textContent = err.message;
+    const input = $(id.replace(/-err$/, ""));
+    if (input) { input.classList.add("bad"); input.focus(); }
+  } else {
+    $(fallbackId).textContent = err.message;
+  }
+}
+
+function clearErrors(root) {
+  root.querySelectorAll(".err").forEach((e) => { e.textContent = ""; });
+  root.querySelectorAll(".bad").forEach((e) => e.classList.remove("bad"));
+}
+
+// ---- status ------------------------------------------------------------
+async function refreshStatus() {
+  try {
+    const s = await call("GET", "/api/status");
+    $("version").textContent = "v" + s.version;
+    $("dns-listen").textContent = s.dns_listen.join(", ");
+    for (const k of ["queries", "local", "forwarded", "failed"]) {
+      $("c-" + k).textContent = s.counters[k].toLocaleString();
+    }
+  } catch { /* server stopped; keep the last values */ }
+}
+
+// ---- records -----------------------------------------------------------
+let records = [];
+let editing = null;
+
+async function loadRecords() {
+  records = await call("GET", "/api/records");
+  renderRecords();
+}
+
+function family(ip) { return ip.includes(":") ? "AAAA" : "A"; }
+
+function renderRecords() {
+  const q = $("filter").value.trim().toLowerCase();
+  const rows = records.filter((r) =>
+    !q || r.name.includes(q) || r.ip.toLowerCase().includes(q) || r.comment.toLowerCase().includes(q));
+  const body = $("records");
+  body.replaceChildren();
+  if (!rows.length) {
+    const msg = records.length ? "No records match the filter." : "No records yet. Add a hostname above.";
+    body.append(el("tr", {}, el("td", { colSpan: 6, class: "empty", text: msg })));
+    return;
+  }
+  for (const r of rows) body.append(r.id === editing ? editRow(r) : viewRow(r));
+}
+
+function viewRow(r) {
+  const fam = family(r.ip);
+  const toggle = el("input", { type: "checkbox", checked: r.enabled, title: r.enabled ? "Enabled" : "Disabled",
+    onchange: () => save(r, { ...r, enabled: !r.enabled }).catch((e) => alert(e.message)) });
+  return el("tr", { class: r.enabled ? "" : "off" },
+    el("td", {}, toggle),
+    el("td", { class: "mono", text: r.name }),
+    el("td", { class: "mono", text: r.ip }),
+    el("td", {}, el("span", { class: "badge " + (fam === "A" ? "b4" : "b6"), text: fam })),
+    el("td", { text: r.comment }),
+    el("td", { class: "actions" },
+      el("button", { type: "button", text: "Edit", onclick: () => { editing = r.id; renderRecords(); } }), " ",
+      el("button", { type: "button", class: "danger", text: "Delete", onclick: () => remove(r) })));
+}
+
+function editRow(r) {
+  const name = el("input", { value: r.name, "aria-label": "Hostname" });
+  const ip = el("input", { value: r.ip, "aria-label": "IP address" });
+  const comment = el("input", { value: r.comment, "aria-label": "Comment" });
+  const errs = { name: el("div", { class: "err" }), ip: el("div", { class: "err" }), comment: el("div", { class: "err" }) };
+  const inputs = { name, ip, comment };
+  const general = el("div", { class: "err" });
+  const doSave = async () => {
+    for (const k in errs) { errs[k].textContent = ""; inputs[k].classList.remove("bad"); }
+    general.textContent = "";
+    try {
+      await save(r, { name: name.value, ip: ip.value, enabled: r.enabled, comment: comment.value });
+    } catch (e) {
+      if (errs[e.field]) { errs[e.field].textContent = e.message; inputs[e.field].classList.add("bad"); }
+      else general.textContent = e.message;
+    }
+  };
+  for (const i of [name, ip, comment]) {
+    i.addEventListener("keydown", (ev) => {
+      if (ev.key === "Enter") doSave();
+      if (ev.key === "Escape") { editing = null; renderRecords(); }
+    });
+  }
+  setTimeout(() => name.focus(), 0);
+  return el("tr", {},
+    el("td", {}, el("input", { type: "checkbox", checked: r.enabled, disabled: true })),
+    el("td", {}, name, errs.name),
+    el("td", {}, ip, errs.ip),
+    el("td"),
+    el("td", {}, comment, errs.comment, general),
+    el("td", { class: "actions" },
+      el("button", { type: "button", class: "primary", text: "Save", onclick: doSave }), " ",
+      el("button", { type: "button", text: "Cancel", onclick: () => { editing = null; renderRecords(); } })));
+}
+
+async function save(r, body) {
+  await call("PUT", "/api/records/" + r.id, body);
+  editing = null;
+  await loadRecords();
+}
+
+async function remove(r) {
+  if (!confirm("Delete " + r.name + " → " + r.ip + "?")) return;
+  try { await call("DELETE", "/api/records/" + r.id); } catch (e) { alert(e.message); }
+  await loadRecords();
+}
+
+$("add-form").addEventListener("submit", async (ev) => {
+  ev.preventDefault();
+  const form = $("add-form").parentElement;
+  clearErrors(form);
+  try {
+    await call("POST", "/api/records", { name: $("add-name").value, ip: $("add-ip").value, comment: $("add-comment").value });
+    for (const id of ["add-name", "add-ip", "add-comment"]) $(id).value = "";
+    $("add-name").focus();
+    await loadRecords();
+  } catch (e) {
+    showError(e, { name: "add-name-err", ip: "add-ip-err", comment: "add-comment-err" }, "add-err");
+  }
+});
+$("filter").addEventListener("input", renderRecords);
+
+// ---- settings ----------------------------------------------------------
+async function loadSettings() {
+  const s = await call("GET", "/api/settings");
+  for (let i = 0; i < 3; i++) $("up" + i).value = s.upstreams[i] || "";
+  $("ttl").value = s.ttl;
+  $("timeout").value = s.timeout_ms;
+}
+
+$("settings-form").addEventListener("submit", async (ev) => {
+  ev.preventDefault();
+  const section = $("settings-form").parentElement;
+  clearErrors(section);
+  $("settings-msg").textContent = "";
+  const body = {
+    upstreams: [0, 1, 2].map((i) => $("up" + i).value.trim()),
+    ttl: Number($("ttl").value),
+    timeout_ms: Number($("timeout").value),
+  };
+  try {
+    await call("PUT", "/api/settings", body);
+    await loadSettings();
+    $("settings-msg").className = "ok";
+    $("settings-msg").textContent = "Saved";
+    setTimeout(() => { $("settings-msg").textContent = ""; }, 2000);
+  } catch (e) {
+    showError(e, { "upstreams[0]": "up0-err", "upstreams[1]": "up1-err", "upstreams[2]": "up2-err",
+      ttl: "ttl-err", timeout_ms: "timeout-err" }, "settings-err");
+  }
+});
+
+// ---- test lookup -------------------------------------------------------
+$("lookup-form").addEventListener("submit", async (ev) => {
+  ev.preventDefault();
+  $("lookup-err").textContent = "";
+  const out = $("lookup-out");
+  out.replaceChildren(el("span", { class: "muted", text: "Resolving…" }));
+  const params = new URLSearchParams({ name: $("lookup-name").value, type: $("lookup-type").value });
+  try {
+    const r = await call("GET", "/api/resolve?" + params);
+    const source = r.source === "local" ? "Local"
+      : r.source === "upstream" ? "Upstream " + r.upstream
+      : "Error: no upstream answered";
+    const list = el("ul");
+    for (const a of r.answers) list.append(el("li", { class: "mono", text: a.type + "  " + a.value + "  (TTL " + a.ttl + ")" }));
+    if (!r.answers.length) list.append(el("li", { class: "muted", text: "No records" }));
+    out.replaceChildren(
+      el("div", {}, el("b", { text: source }), " · " + r.rcode + " · " + r.ms + " ms"),
+      list);
+  } catch (e) {
+    out.replaceChildren();
+    $("lookup-err").textContent = e.message;
+  }
+});
+
+// ---- query log ---------------------------------------------------------
+async function refreshLog() {
+  if ($("pause").checked) return;
+  let entries;
+  try { entries = await call("GET", "/api/log"); } catch { return; }
+  const body = $("log");
+  body.replaceChildren();
+  if (!entries.length) {
+    body.append(el("tr", {}, el("td", { colSpan: 7, class: "empty", text: "No queries yet." })));
+    return;
+  }
+  for (const q of entries) {
+    const src = el("td", { text: q.source });
+    if (q.upstream) src.title = q.upstream;
+    body.append(el("tr", {},
+      el("td", { text: new Date(q.time).toLocaleTimeString() }),
+      el("td", { class: "mono", text: q.client }),
+      el("td", { class: "mono", text: q.name }),
+      el("td", { text: q.type }),
+      src,
+      el("td", { text: q.rcode }),
+      el("td", { class: "num", text: String(q.ms) })));
+  }
+}
+
+// ---- start -------------------------------------------------------------
+async function tick() { await Promise.all([refreshStatus(), refreshLog()]); }
+Promise.all([loadRecords(), loadSettings(), tick()]).catch((e) => { $("add-err").textContent = e.message; });
+setInterval(tick, 2000);
+</script>
+</body>
+</html>
