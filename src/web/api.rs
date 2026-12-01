@@ -16,6 +16,7 @@ use hickory_proto::rr::{Name, RecordType};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+use tracing::info;
 
 use super::guard::guard;
 use crate::config::{
@@ -208,6 +209,7 @@ async fn create_record(State(state): State<Arc<AppState>>, body: Bytes) -> ApiRe
     let mut new = config.clone();
     new.records.push(record.clone());
     commit(&state, &mut config, new).await?;
+    info!("Added record {} -> {}", record.name, record.ip);
     Ok((StatusCode::CREATED, Json(record)).into_response())
 }
 
@@ -236,6 +238,8 @@ async fn update_record(
     }
     let updated = rec.clone();
     commit(&state, &mut config, new).await?;
+    let on = if updated.enabled { "on" } else { "off" };
+    info!("Updated record {} -> {} ({on})", updated.name, updated.ip);
     Ok(Json(updated))
 }
 
@@ -252,6 +256,7 @@ async fn delete_record(
         return Err(ApiError::not_found());
     }
     commit(&state, &mut config, new).await?;
+    info!("Deleted record {id}");
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -312,6 +317,12 @@ async fn put_settings(
     new.dns.timeout_ms = input.timeout_ms;
     new.dns.ttl = input.ttl;
     commit(&state, &mut config, new).await?;
+    info!(
+        "Settings saved: upstreams {}, timeout {} ms, TTL {} s",
+        config.dns.upstreams.join(", "),
+        config.dns.timeout_ms,
+        config.dns.ttl
+    );
     Ok(Json(settings_of(&state, &config)))
 }
 
