@@ -21,7 +21,7 @@ use tokio::task::JoinHandle;
 use tracing::warn;
 
 use crate::config::Config;
-use crate::dns::server::{udp_loop, MAX_INFLIGHT};
+use crate::dns::server::{tcp_loop, udp_loop, MAX_INFLIGHT};
 use crate::state::AppState;
 
 /// How long shutdown waits for in-flight requests.
@@ -46,46 +46,50 @@ impl Server {
         if let Err(e) = config.validate() {
             bail!("Invalid config: {e}");
         }
-        let mut udp = Vec::new();
+        // Bind everything before serving anything, so a port clash stops
+        // startup cleanly.
+        let mut pairs = Vec::new();
         for &addr in &config.dns.listen {
-            match bind_udp(addr) {
-                Ok(s) => udp.push(s),
-                Err(e) if addr.is_ipv6() => {
-                    warn!(
-                        "IPv6 DNS listener not started. {}",
-                        bind_error("DNS", addr, &e)
-                    );
-                }
-                Err(e) => bail!(bind_error("DNS", addr, &e)),
+            let pair = bind_udp(addr)
+                .map_err(|e| bind_error("DNS", "udp", addr, &e))
+                .and_then(|u| {
+                    bind_tcp(addr)
+                        .map(|t| (u, t))
+                        .map_err(|e| bind_error("DNS", "tcp", addr, &e))
+                });
+            match pair {
+                Ok(p) => pairs.push(p),
+                // IPv6 may simply be disabled on this machine.
+                Err(msg) if addr.is_ipv6() => warn!("IPv6 DNS listener not started. {msg}"),
+                Err(msg) => bail!(msg),
             }
         }
-        if udp.is_empty() {
+        if pairs.is_empty() {
             bail!("No DNS listen address could be used; check [dns] listen in the config");
         }
 
-        let mut dns_udp = Vec::new();
-        let mut udp_socks = Vec::new();
-        for s in udp {
-            let s = tokio::net::UdpSocket::from_std(s)?;
-            dns_udp.push(s.local_addr()?);
-            udp_socks.push(Arc::new(s));
+        let (mut dns_udp, mut dns_tcp, mut socks) = (Vec::new(), Vec::new(), Vec::new());
+        for (u, t) in pairs {
+            let u = tokio::net::UdpSocket::from_std(u)?;
+            let t = tokio::net::TcpListener::from_std(t)?;
+            dns_udp.push(u.local_addr()?);
+            dns_tcp.push(t.local_addr()?);
+            socks.push((Arc::new(u), t));
         }
 
         let state = AppState::new(config, config_path, dns_udp.clone(), "127.0.0.1:0".parse()?);
         let (shutdown, rx) = watch::channel(false);
         let inflight = Arc::new(Semaphore::new(MAX_INFLIGHT));
         let mut tasks = Vec::new();
-        for s in udp_socks {
-            tasks.push(tokio::spawn(udp_loop(
-                s,
-                state.clone(),
-                inflight.clone(),
-                rx.clone(),
-            )));
+        for (u, t) in socks {
+            let (st, inf) = (state.clone(), inflight.clone());
+            tasks.push(tokio::spawn(udp_loop(u, st, inf, rx.clone())));
+            let (st, inf) = (state.clone(), inflight.clone());
+            tasks.push(tokio::spawn(tcp_loop(t, st, inf, rx.clone())));
         }
         Ok(RunningServer {
             dns_udp,
-            dns_tcp: Vec::new(),
+            dns_tcp,
             state,
             shutdown,
             tasks,
@@ -129,7 +133,6 @@ fn bind_udp(addr: SocketAddr) -> io::Result<std::net::UdpSocket> {
     Ok(sock.into())
 }
 
-#[allow(dead_code)]
 fn bind_tcp(addr: SocketAddr) -> io::Result<std::net::TcpListener> {
     let sock = new_socket(addr, Type::STREAM, Protocol::TCP)?;
     // On Windows SO_REUSEADDR would let another program steal the port, so
@@ -142,42 +145,87 @@ fn bind_tcp(addr: SocketAddr) -> io::Result<std::net::TcpListener> {
 }
 
 /// Turn a bind error into plain English with a hint.
-pub fn bind_error(what: &str, addr: SocketAddr, e: &io::Error) -> String {
+/// `what` is "DNS" or "web UI"; `proto` is "udp" or "tcp".
+pub fn bind_error(what: &str, proto: &str, addr: SocketAddr, e: &io::Error) -> String {
     let port = addr.port();
+    let up = proto.to_uppercase();
     // On Windows, WSAEACCES (10013) means another program holds the port
     // exclusively; it is "in use" as far as the user is concerned.
     let in_use = e.kind() == io::ErrorKind::AddrInUse
         || (cfg!(windows) && e.kind() == io::ErrorKind::PermissionDenied);
     if in_use {
-        let (proto, find) = if what == "DNS" {
-            ("udp", "UDP")
-        } else {
-            ("tcp", "TCP")
-        };
-        let hint = if cfg!(windows) {
-            let mut h = format!(
+        let mut msg = format!(
+            "Port {port} is already in use by another program ({what} over {up} on {addr}).\n"
+        );
+        if cfg!(windows) {
+            msg.push_str(&format!(
                 "Find the program using it with:\n  netstat -ano -p {proto} | findstr :{port}\n  \
                  tasklist /fi \"pid eq <PID>\""
-            );
+            ));
             if what == "DNS" {
-                h.push_str(
+                msg.push_str(
                     "\nCommon culprits: Internet Connection Sharing (the SharedAccess service), \
                      Hyper-V's Default Switch, Docker Desktop, or another DNS tool.",
                 );
             }
-            h
         } else {
-            format!("Find the program using it with: sudo ss -lpn '( sport = :{port} )'  ({find})")
-        };
-        format!("Port {port} is already in use by another program ({what} on {addr}).\n{hint}")
+            msg.push_str(&format!(
+                "Find the program using it with: sudo ss -lpn 'sport = :{port}'"
+            ));
+        }
+        msg
     } else if e.kind() == io::ErrorKind::PermissionDenied {
         format!(
-            "Permission denied listening on {addr} ({what}). Ports below 1024 need root on \
-             Linux and macOS; use a high port such as 5353 for development."
+            "Permission denied listening on {addr} ({what} over {up}). Ports below 1024 need \
+             root on Linux and macOS; use a high port such as 5353 for development."
         )
     } else if e.kind() == io::ErrorKind::AddrNotAvailable {
         format!("Cannot listen on {addr} ({what}): that address does not belong to this machine.")
     } else {
-        format!("Cannot listen on {addr} ({what}): {e}")
+        format!("Cannot listen on {addr} ({what} over {up}): {e}")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bind_errors_are_plain_english() {
+        let addr: SocketAddr = "0.0.0.0:53".parse().unwrap();
+        let e = io::Error::from(io::ErrorKind::AddrInUse);
+        let msg = bind_error("DNS", "udp", addr, &e);
+        assert!(
+            msg.starts_with("Port 53 is already in use by another program"),
+            "{msg}"
+        );
+        if cfg!(windows) {
+            assert!(msg.contains("netstat -ano -p udp | findstr :53"), "{msg}");
+        }
+        let e = io::Error::from(io::ErrorKind::PermissionDenied);
+        let msg = bind_error("DNS", "udp", addr, &e);
+        if cfg!(windows) {
+            assert!(msg.starts_with("Port 53 is already in use"), "{msg}");
+        } else {
+            assert!(msg.contains("Permission denied"), "{msg}");
+        }
+    }
+
+    #[tokio::test]
+    async fn second_bind_is_a_clear_error() {
+        let first = bind_udp("127.0.0.1:0".parse().unwrap()).unwrap();
+        let addr = first.local_addr().unwrap();
+        let mut config = Config::default();
+        config.dns.listen = vec![addr];
+        config.web.listen = "127.0.0.1:0".parse().unwrap();
+        let err = Server::start(config, PathBuf::from("unused.toml"))
+            .await
+            .err()
+            .expect("second bind must fail")
+            .to_string();
+        assert!(
+            err.contains(&format!("Port {} is already in use", addr.port())),
+            "{err}"
+        );
     }
 }

@@ -5,7 +5,8 @@ use std::io;
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::time::Duration;
 
-use tokio::net::UdpSocket;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpStream, UdpSocket};
 use tracing::debug;
 
 use super::handler::{id_of, rcode_of, RCODE_REFUSED, RCODE_SERVFAIL};
@@ -82,10 +83,22 @@ async fn udp(query: &[u8], up: SocketAddr) -> io::Result<Vec<u8>> {
     }
 }
 
-/// One TCP attempt: 2-byte length prefix each way.
-async fn tcp(_query: &[u8], _up: SocketAddr) -> io::Result<Vec<u8>> {
-    Err(io::Error::new(
-        io::ErrorKind::Unsupported,
-        "TCP forwarding not implemented yet",
-    ))
+/// One TCP attempt on a new connection: 2-byte length prefix each way.
+async fn tcp(query: &[u8], up: SocketAddr) -> io::Result<Vec<u8>> {
+    let len = u16::try_from(query.len())
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "query too long"))?;
+    let mut stream = TcpStream::connect(up).await?;
+    let mut msg = Vec::with_capacity(query.len() + 2);
+    msg.extend_from_slice(&len.to_be_bytes());
+    msg.extend_from_slice(query);
+    stream.write_all(&msg).await?;
+    let want = id_of(query);
+    loop {
+        let n = stream.read_u16().await? as usize;
+        let mut buf = vec![0u8; n];
+        stream.read_exact(&mut buf).await?;
+        if n >= 12 && id_of(&buf) == want {
+            return Ok(buf);
+        }
+    }
 }

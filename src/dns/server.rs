@@ -4,9 +4,10 @@
 use std::io;
 use std::net::SocketAddr;
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
-use tokio::net::UdpSocket;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream, UdpSocket};
 use tokio::sync::{watch, Semaphore};
 use tracing::{debug, warn};
 
@@ -16,6 +17,9 @@ use crate::state::{unix_millis, AppState, LogEntry, Source, Stats};
 
 /// Most request tasks (UDP packets plus TCP connections) alive at once.
 pub const MAX_INFLIGHT: usize = 512;
+
+/// A TCP connection with no complete query for this long is closed.
+pub const TCP_IDLE: Duration = Duration::from_secs(10);
 
 /// The result of handling one query.
 #[derive(Debug, Clone)]
@@ -106,7 +110,7 @@ pub async fn udp_loop(
                 }
                 Err(e) => {
                     warn!(error = %e, "UDP receive error");
-                    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                    tokio::time::sleep(Duration::from_millis(10)).await;
                     continue;
                 }
             },
@@ -130,6 +134,78 @@ pub async fn udp_loop(
                 }
             }
         });
+    }
+}
+
+/// Accept loop for one TCP listener. Each connection is one task holding
+/// one in-flight permit.
+pub async fn tcp_loop(
+    listener: TcpListener,
+    state: Arc<AppState>,
+    inflight: Arc<Semaphore>,
+    mut shutdown: watch::Receiver<bool>,
+) {
+    loop {
+        let (stream, peer) = tokio::select! {
+            _ = shutdown.changed() => break,
+            r = listener.accept() => match r {
+                Ok(x) => x,
+                Err(e) => {
+                    debug!(error = %e, "TCP accept error");
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                    continue;
+                }
+            },
+        };
+        let Ok(permit) = inflight.clone().try_acquire_owned() else {
+            Stats::bump(&state.stats.dropped);
+            debug!(%peer, "too many requests in flight; TCP connection closed");
+            continue;
+        };
+        let (state, shutdown) = (state.clone(), shutdown.clone());
+        tokio::spawn(async move {
+            let _permit = permit;
+            tcp_conn(stream, peer, state, shutdown).await;
+        });
+    }
+}
+
+/// Serve length-prefixed queries on one connection, in order, until the
+/// client closes it, it idles for [`TCP_IDLE`], or the server shuts down.
+async fn tcp_conn(
+    mut stream: TcpStream,
+    peer: SocketAddr,
+    state: Arc<AppState>,
+    mut shutdown: watch::Receiver<bool>,
+) {
+    loop {
+        if *shutdown.borrow() {
+            return;
+        }
+        let len = tokio::select! {
+            _ = shutdown.changed() => return,
+            r = tokio::time::timeout(TCP_IDLE, stream.read_u16()) => match r {
+                Ok(Ok(n)) => n as usize,
+                _ => return,
+            },
+        };
+        let mut query = vec![0u8; len];
+        match tokio::time::timeout(TCP_IDLE, stream.read_exact(&mut query)).await {
+            Ok(Ok(_)) => {}
+            _ => return,
+        }
+        let out = process(&state, &query, Transport::Tcp, peer.ip().to_string()).await;
+        let Some(reply) = out.reply else { return };
+        let Ok(rlen) = u16::try_from(reply.len()) else {
+            return;
+        };
+        let mut msg = Vec::with_capacity(reply.len() + 2);
+        msg.extend_from_slice(&rlen.to_be_bytes());
+        msg.extend_from_slice(&reply);
+        match tokio::time::timeout(TCP_IDLE, stream.write_all(&msg)).await {
+            Ok(Ok(())) => {}
+            _ => return,
+        }
     }
 }
 
