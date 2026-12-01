@@ -147,6 +147,23 @@ pub fn servfail(query: &[u8]) -> Vec<u8> {
     error_reply(query, RCODE_SERVFAIL, true)
 }
 
+/// Largest reply sent over UDP without EDNS (RFC 1035).
+pub const UDP_PLAIN_MAX: usize = 512;
+
+/// If a locally built UDP reply is over 512 bytes (a name with dozens of
+/// addresses), send an empty reply with TC=1 instead so the client retries
+/// over TCP. Local answers carry no EDNS, so 512 is the limit.
+pub fn fit_udp(query: &[u8], reply: Vec<u8>) -> Vec<u8> {
+    if reply.len() <= UDP_PLAIN_MAX {
+        return reply;
+    }
+    let mut t = error_reply(query, RCODE_NOERROR, true);
+    if t.len() > 2 {
+        t[2] |= 0x04 | 0x02; // AA and TC
+    }
+    t
+}
+
 /// The low four bits of the response code in a DNS message.
 pub fn rcode_of(msg: &[u8]) -> Option<u8> {
     msg.get(3).map(|b| b & 0x0F)
@@ -430,6 +447,34 @@ mod tests {
                 let _ = summary(&buf);
             }
         }
+    }
+
+    #[test]
+    fn big_udp_answer_is_truncated() {
+        let mut config = Config::default();
+        for i in 0..40u32 {
+            config.records.push(ConfigRecord {
+                id: i + 1,
+                name: "many.test".into(),
+                ip: format!("10.0.0.{i}").parse().unwrap(),
+                enabled: true,
+                comment: String::new(),
+            });
+        }
+        let q = query("many.test.", RecordType::A);
+        let Decision::Reply(full) = decide(&q, &Snapshot::from_config(&config)) else {
+            panic!()
+        };
+        assert!(full.len() > UDP_PLAIN_MAX);
+        let small = fit_udp(&q, full.clone());
+        let m = Message::from_vec(&small).unwrap();
+        assert!(m.metadata.truncation);
+        assert!(m.answers.is_empty());
+        assert_eq!(m.metadata.id, 0xBEEF);
+        assert_eq!(m.queries.len(), 1);
+        let ok = reply(decide(&query("myapp.test.", RecordType::A), &snap()));
+        assert!(!ok.metadata.truncation);
+        assert_eq!(fit_udp(&q, vec![1, 2, 3]), vec![1, 2, 3]);
     }
 
     #[test]

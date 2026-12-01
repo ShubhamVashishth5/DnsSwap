@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use clap::Parser;
 use pocketdns::config::{self, LoadOutcome};
-use pocketdns::Server;
+use pocketdns::{web_url, Server};
 use tracing::info;
 use tracing_subscriber::EnvFilter;
 
@@ -51,12 +51,17 @@ fn run(cli: Cli) -> anyhow::Result<()> {
         .build()?;
     rt.block_on(async {
         let server = Server::start(config, path.clone()).await?;
+        let dns: Vec<String> = server.dns_udp.iter().map(|a| a.to_string()).collect();
+        println!();
         println!("PocketDNS {}", env!("CARGO_PKG_VERSION"));
         println!("Config:  {}", path.display());
-        for a in &server.dns_udp {
-            println!("DNS:     {a} (UDP and TCP)");
+        println!("DNS:     {} (UDP and TCP)", dns.join(", "));
+        println!("Web UI:  {}", web_url(server.web));
+        if !server.web.ip().is_loopback() {
+            println!("         (reachable from other machines; password required)");
         }
         println!("Press Ctrl+C to stop.");
+        println!();
         tokio::signal::ctrl_c().await?;
         info!("Shutting down");
         server.shutdown().await;

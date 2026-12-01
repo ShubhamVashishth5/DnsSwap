@@ -373,7 +373,15 @@ async fn resolve(
         .to_vec()
         .map_err(|e| ApiError::bad("name", e.to_string()))?;
 
-    let out = process(&state, &bytes, Transport::Udp, "web UI".into()).await;
+    let mut out = process(&state, &bytes, Transport::Udp, "web UI".into()).await;
+    // A truncated UDP answer gets retried over TCP, as a real client would.
+    if out
+        .reply
+        .as_ref()
+        .is_some_and(|r| r.len() > 2 && r[2] & 0x02 != 0)
+    {
+        out = process(&state, &bytes, Transport::Tcp, "web UI".into()).await;
+    }
     let reply = out.reply.as_deref().and_then(|r| Message::from_vec(r).ok());
     let Some(reply) = reply else {
         return Ok(Json(json!({

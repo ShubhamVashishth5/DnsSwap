@@ -10,7 +10,7 @@ pub mod store;
 pub mod web;
 
 use std::io;
-use std::net::SocketAddr;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -163,6 +163,17 @@ fn bind_tcp(addr: SocketAddr) -> io::Result<std::net::TcpListener> {
     Ok(sock.into())
 }
 
+/// The URL to print for the web UI. A wildcard listen address is shown as
+/// loopback, since that is what works from this PC.
+pub fn web_url(addr: SocketAddr) -> String {
+    let ip = match addr.ip() {
+        IpAddr::V4(ip) if ip.is_unspecified() => IpAddr::V4(Ipv4Addr::LOCALHOST),
+        IpAddr::V6(ip) if ip.is_unspecified() => IpAddr::V6(Ipv6Addr::LOCALHOST),
+        ip => ip,
+    };
+    format!("http://{}", SocketAddr::new(ip, addr.port()))
+}
+
 /// Turn a bind error into plain English with a hint.
 /// `what` is "DNS" or "web UI"; `proto` is "udp" or "tcp".
 pub fn bind_error(what: &str, proto: &str, addr: SocketAddr, e: &io::Error) -> String {
@@ -228,6 +239,23 @@ mod tests {
         } else {
             assert!(msg.contains("Permission denied"), "{msg}");
         }
+    }
+
+    #[test]
+    fn web_urls() {
+        assert_eq!(
+            web_url("127.0.0.1:8053".parse().unwrap()),
+            "http://127.0.0.1:8053"
+        );
+        assert_eq!(
+            web_url("0.0.0.0:8053".parse().unwrap()),
+            "http://127.0.0.1:8053"
+        );
+        assert_eq!(web_url("[::]:8053".parse().unwrap()), "http://[::1]:8053");
+        assert_eq!(
+            web_url("192.168.1.5:80".parse().unwrap()),
+            "http://192.168.1.5:80"
+        );
     }
 
     #[tokio::test]

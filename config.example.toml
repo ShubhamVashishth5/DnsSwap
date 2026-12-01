@@ -1,0 +1,62 @@
+# PocketDNS example config.
+#
+# PocketDNS creates pocketdns.toml next to pocketdns.exe on first run, so you
+# normally never write this file by hand: use the web UI instead. If you do
+# edit pocketdns.toml by hand, stop pocketdns.exe first; the UI rewrites the
+# file on every change and does not keep comments.
+
+[dns]
+# Addresses to answer DNS on, UDP and TCP. Restart needed to change.
+# "[::]:53" is skipped with a warning if IPv6 is disabled.
+listen = ["0.0.0.0:53", "[::]:53"]
+# 1-3 upstream servers, tried in order. IP addresses only, optional :port.
+upstreams = ["1.1.1.1", "8.8.8.8"]
+# How long to wait for each upstream before trying the next (100-10000).
+timeout_ms = 2000
+# TTL in seconds for local answers (0-86400).
+ttl = 60
+
+[web]
+# Admin UI address. Restart needed to change.
+listen = "127.0.0.1:8053"
+# Required when listen is not a loopback address. Any username works.
+password = ""
+
+[log]
+level = "info"          # error | warn | info | debug
+query_log_size = 200    # entries kept in memory for the UI
+
+# One [[records]] block per hostname -> IP mapping. A name may appear more
+# than once to return several addresses. The IP decides the record type:
+# IPv4 gives A records, IPv6 gives AAAA. A matched name never goes upstream.
+
+[[records]]
+id = 1
+name = "myapp.test"
+ip = "192.168.1.50"
+enabled = true
+comment = "dev box"
+
+[[records]]
+id = 2
+name = "myapp.test"
+ip = "fd00::50"
+enabled = true
+comment = "same box over IPv6"
+
+# A wildcard matches any subdomain, but not the name itself:
+# a.dev.test and x.y.dev.test match, dev.test does not.
+[[records]]
+id = 3
+name = "*.dev.test"
+ip = "10.0.0.5"
+enabled = true
+comment = ""
+
+# Override a real domain, e.g. to point the app at a staging server.
+[[records]]
+id = 4
+name = "api.example.com"
+ip = "192.168.1.60"
+enabled = false
+comment = "staging API (turned off)"

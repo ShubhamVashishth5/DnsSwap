@@ -12,7 +12,7 @@ use tokio::sync::{watch, Semaphore};
 use tracing::{debug, warn};
 
 use super::forward::{forward, Transport};
-use super::handler::{decide, rcode_name, rcode_of, servfail, summary, Decision};
+use super::handler::{decide, fit_udp, rcode_name, rcode_of, servfail, summary, Decision};
 use crate::state::{unix_millis, AppState, LogEntry, Source, Stats};
 
 /// Most request tasks (UDP packets plus TCP connections) alive at once.
@@ -54,6 +54,10 @@ pub async fn process(
         }
         Decision::Reply(bytes) => {
             Stats::bump(&state.stats.local);
+            let bytes = match transport {
+                Transport::Udp => fit_udp(query, bytes),
+                Transport::Tcp => bytes,
+            };
             (bytes, Source::Local, None)
         }
         Decision::Forward => match forward(query, &snap.upstreams, snap.timeout, transport).await {

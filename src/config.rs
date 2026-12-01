@@ -498,6 +498,15 @@ mod tests {
     }
 
     #[test]
+    fn example_config_is_valid() {
+        let c = Config::from_toml(include_str!("../config.example.toml")).unwrap();
+        c.validate().unwrap();
+        assert_eq!(c.dns, Config::default().dns);
+        assert_eq!(c.records.len(), 4);
+        assert!(c.records.iter().all(|r| r.id != 0));
+    }
+
+    #[test]
     fn default_toml_parses_to_default() {
         let c = Config::from_toml(DEFAULT_TOML).unwrap();
         assert_eq!(c, Config::default());
