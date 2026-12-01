@@ -305,24 +305,42 @@ pub fn validate_upstreams(
     upstreams: &[String],
     dns_listen: &[SocketAddr],
 ) -> Result<(), FieldError> {
-    if upstreams.is_empty() || upstreams.len() > MAX_UPSTREAMS {
-        return Err(FieldError::new(
-            "upstreams",
-            format!("List between 1 and {MAX_UPSTREAMS} upstream servers"),
-        ));
-    }
+    normalize_upstreams(upstreams, dns_listen).map(|_| ())
+}
+
+/// Check upstream entries and return them in canonical form. Blank entries
+/// (empty UI inputs) are skipped; error fields keep the original index, so
+/// `upstreams[2]` always means the third entry as given.
+pub fn normalize_upstreams(
+    upstreams: &[String],
+    dns_listen: &[SocketAddr],
+) -> Result<Vec<String>, FieldError> {
+    let mut out = Vec::new();
     for (i, s) in upstreams.iter().enumerate() {
+        if s.trim().is_empty() {
+            continue;
+        }
         let field = format!("upstreams[{i}]");
         let sa = parse_upstream(s).map_err(|e| FieldError::new(&field, e))?;
         let ours = dns_listen.iter().any(|l| l.port() == sa.port());
         if (sa.ip().is_loopback() || sa.ip().is_unspecified()) && ours {
             return Err(FieldError::new(
                 field,
-                format!("{s} is PocketDNS itself; queries would loop back to us"),
+                format!(
+                    "{} is PocketDNS itself; queries would loop back to us",
+                    s.trim()
+                ),
             ));
         }
+        out.push(format_upstream(sa));
     }
-    Ok(())
+    if out.is_empty() || out.len() > MAX_UPSTREAMS {
+        return Err(FieldError::new(
+            "upstreams",
+            format!("List between 1 and {MAX_UPSTREAMS} upstream servers"),
+        ));
+    }
+    Ok(out)
 }
 
 pub fn validate_timeout(ms: u64) -> Result<(), FieldError> {
@@ -571,6 +589,22 @@ mod tests {
         assert!(ok(&["127.0.0.1:5300"]).is_ok());
         // A LAN address on port 53 is fine.
         assert!(ok(&["192.168.1.1"]).is_ok());
+        // Blank entries are skipped but indices are kept.
+        let raw: Vec<String> = ["9.9.9.9", "", " 1.1.1.1:5353 "].map(String::from).to_vec();
+        assert_eq!(
+            normalize_upstreams(&raw, &listen).unwrap(),
+            ["9.9.9.9", "1.1.1.1:5353"]
+        );
+        let raw: Vec<String> = ["9.9.9.9", "", "nope"].map(String::from).to_vec();
+        assert_eq!(
+            normalize_upstreams(&raw, &listen).unwrap_err().field,
+            "upstreams[2]"
+        );
+        let raw: Vec<String> = ["", " "].map(String::from).to_vec();
+        assert_eq!(
+            normalize_upstreams(&raw, &listen).unwrap_err().field,
+            "upstreams"
+        );
     }
 
     #[test]

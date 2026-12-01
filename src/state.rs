@@ -91,6 +91,8 @@ pub struct AppState {
     /// DNS addresses actually bound (UDP), for the UI.
     pub dns_listen: Vec<SocketAddr>,
     pub web_listen: SocketAddr,
+    /// `web.password` at startup; empty means no auth. Restart to change.
+    pub web_password: String,
 }
 
 impl AppState {
@@ -101,6 +103,7 @@ impl AppState {
         web_listen: SocketAddr,
     ) -> Arc<AppState> {
         let qlog_cap = config.log.query_log_size;
+        let web_password = config.web.password.clone();
         Arc::new(AppState {
             snapshot: ArcSwap::from_pointee(Snapshot::from_config(&config)),
             config: tokio::sync::Mutex::new(config),
@@ -111,6 +114,7 @@ impl AppState {
             config_path,
             dns_listen,
             web_listen,
+            web_password,
         })
     }
 

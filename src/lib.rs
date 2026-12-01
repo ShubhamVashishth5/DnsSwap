@@ -7,6 +7,7 @@ pub mod dns;
 pub mod names;
 pub mod state;
 pub mod store;
+pub mod web;
 
 use std::io;
 use std::net::SocketAddr;
@@ -14,7 +15,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use anyhow::bail;
+use anyhow::{anyhow, bail};
 use socket2::{Domain, Protocol, Socket, Type};
 use tokio::sync::{watch, Semaphore};
 use tokio::task::JoinHandle;
@@ -34,6 +35,7 @@ pub struct Server;
 pub struct RunningServer {
     pub dns_udp: Vec<SocketAddr>,
     pub dns_tcp: Vec<SocketAddr>,
+    pub web: SocketAddr,
     pub state: Arc<AppState>,
     shutdown: watch::Sender<bool>,
     tasks: Vec<JoinHandle<()>>,
@@ -77,7 +79,13 @@ impl Server {
             socks.push((Arc::new(u), t));
         }
 
-        let state = AppState::new(config, config_path, dns_udp.clone(), "127.0.0.1:0".parse()?);
+        let web_addr = config.web.listen;
+        let web =
+            bind_tcp(web_addr).map_err(|e| anyhow!(bind_error("web UI", "tcp", web_addr, &e)))?;
+        let web = tokio::net::TcpListener::from_std(web)?;
+        let web_addr = web.local_addr()?;
+
+        let state = AppState::new(config, config_path, dns_udp.clone(), web_addr);
         let (shutdown, rx) = watch::channel(false);
         let inflight = Arc::new(Semaphore::new(MAX_INFLIGHT));
         let mut tasks = Vec::new();
@@ -87,9 +95,20 @@ impl Server {
             let (st, inf) = (state.clone(), inflight.clone());
             tasks.push(tokio::spawn(tcp_loop(t, st, inf, rx.clone())));
         }
+        let app = web::api::router(state.clone());
+        let mut web_rx = rx.clone();
+        tasks.push(tokio::spawn(async move {
+            let stop = async move {
+                let _ = web_rx.wait_for(|stop| *stop).await;
+            };
+            if let Err(e) = axum::serve(web, app).with_graceful_shutdown(stop).await {
+                warn!(error = %e, "web server stopped");
+            }
+        }));
         Ok(RunningServer {
             dns_udp,
             dns_tcp,
+            web: web_addr,
             state,
             shutdown,
             tasks,
