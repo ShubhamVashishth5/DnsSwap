@@ -191,8 +191,9 @@ development; use a high port there, for example
 `listen = ["127.0.0.1:5353"]`, and query it with
 `dig @127.0.0.1 -p 5353 myapp.test`.
 
-Every push runs CI on Windows and Linux; the Windows run uploads a ready-to-run
-`pocketdns.exe` under the run's **Artifacts** (kept 14 days).
+Every push to `master`, and every pull request into it, runs CI on Windows and
+Linux; the Windows run uploads a ready-to-run `pocketdns.exe` under the run's
+**Artifacts** (kept 14 days).
 
 ## Releasing
 
@@ -201,10 +202,11 @@ each with `README.md`, `LICENSE` and `config.example.toml`, and publish a
 GitHub Release with the zips and a `SHA256SUMS.txt` file
 (`.github/workflows/release.yml`).
 
-1. Push the code to GitHub. CI runs; the exe appears under the run's
+1. Push the code to `master`. CI runs; the exe appears under the run's
    **Artifacts**.
 2. Make sure `version` in `Cargo.toml` matches the tag you are about to push,
-   say `0.1.0` (the workflow fails if they differ). Commit, then:
+   say `0.1.0` (the workflow fails if they differ). Commit to `master`, then
+   tag that commit (the workflow refuses tags on commits not on `master`):
 
    ```sh
    git tag v0.1.0
