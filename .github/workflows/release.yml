@@ -61,9 +61,11 @@ jobs:
             Copy-Item README.md, LICENSE, config.example.toml $stage
             Compress-Archive -Path $stage -DestinationPath "dist/$name.zip" -Force
           }
-          Get-ChildItem dist/*.zip | ForEach-Object {
-            "$((Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower())  $($_.Name)"
-          } | Out-File -Encoding ascii dist/SHA256SUMS.txt
+          # LF line endings, so `sha256sum -c` works on Linux and Git Bash too
+          $sums = Get-ChildItem dist/*.zip | ForEach-Object {
+            "$((Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower())  $($_.Name)`n"
+          }
+          [IO.File]::WriteAllText("$PWD/dist/SHA256SUMS.txt", -join $sums)
 
       - name: Publish GitHub release
         shell: bash
